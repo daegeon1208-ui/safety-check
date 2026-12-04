@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>사이트 사진 가져오기</title>
+<style>
+:root{--bg:#F2F2EE;--surface:#FFFFFF;--ink:#1D1E1A;--muted:#66685F;--line:#D5D6CE;--brand:#ED1B3A;color-scheme:light}
+@media (prefers-color-scheme: dark){:root{--bg:#141513;--surface:#1E1F1C;--ink:#ECECE6;--muted:#A3A598;--line:#363832;--brand:#FF4A5D;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,"Noto Sans KR",sans-serif}
+main{max-width:640px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:21px;margin:4px 0 6px}
+p.lead{color:var(--muted);margin:0 0 18px}
+section{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 14px}
+h2{font-size:16px;margin:0 0 8px}
+ol{margin:0;padding-left:20px}
+li{margin:4px 0}
+.bm{display:inline-block;margin:6px 0 4px;padding:10px 16px;border-radius:999px;background:var(--brand);color:#fff;font-weight:700;text-decoration:none;cursor:grab}
+textarea{width:100%;height:92px;font:12px ui-monospace,monospace;border:1px solid var(--line);border-radius:8px;padding:8px;background:var(--bg);color:var(--ink);resize:vertical}
+button{font:inherit;font-weight:700;padding:8px 14px;border-radius:999px;border:1px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
+.note{color:var(--muted);font-size:13px}
+a{color:inherit}
+</style>
+</head>
+<body>
+<main>
+  <h1>사이트 사진 가져오기</h1>
+  <p class="lead">안전관리 사이트에 올라온 그날의 중점관리 사진을 점검표 앱의 같은 항목·같은 개선대책 칸에 넣어 줍니다. 사이트는 읽기만 하고 아무것도 바꾸지 않습니다.</p>
+
+  <section>
+    <h2>쓰는 법</h2>
+    <ol>
+      <li><a href="https://hwangjaeyun.pythonanywhere.com/" target="_blank" rel="noopener">안전관리 사이트</a>에 로그인하고, 위쪽에서 날짜를 고릅니다.</li>
+      <li>아래에서 만든 즐겨찾기 <b>사진→점검표</b>를 누릅니다.</li>
+      <li>점검표 앱이 새 창으로 열리고, 그 날짜의 칸에 사진이 들어갑니다. 이미 사진이 있는 칸은 바꿀지 물어봅니다.</li>
+    </ol>
+    <p class="note">칸마다 가장 최근에 올린 사진 1장을 넣습니다. 점검표에 없는 항목의 사진은 넣지 않습니다.</p>
+  </section>
+
+  <section>
+    <h2>PC (크롬·엣지)</h2>
+    <p>즐겨찾기 막대(Ctrl+Shift+B)를 켜고, 아래 빨간 버튼을 즐겨찾기 막대로 끌어다 놓으세요.</p>
+    <a class="bm" id="bm" href="#">사진→점검표</a>
+    <p class="note">처음 누를 때 팝업이 막혔다고 나오면, 주소창 오른쪽의 팝업 아이콘에서 이 사이트를 "항상 허용"으로 바꿔 주세요.</p>
+  </section>
+
+  <section>
+    <h2>휴대폰</h2>
+    <ol>
+      <li>아래 <b>코드 복사</b>를 누릅니다.</li>
+      <li>아무 페이지나 즐겨찾기(북마크)에 추가한 뒤, 그 즐겨찾기를 편집해 이름을 <b>사진→점검표</b>로, 주소(URL)를 복사한 코드로 바꿔 저장합니다.</li>
+      <li>안드로이드 크롬: 안전관리 사이트에서 주소창에 <b>사진→점검표</b>를 입력하고 목록에 뜬 즐겨찾기를 누릅니다. 아이폰 사파리: 즐겨찾기 목록에서 누릅니다.</li>
+    </ol>
+    <p><button type="button" id="copy">코드 복사</button> <span class="note" id="msg"></span></p>
+    <textarea id="code" readonly></textarea>
+    <p class="note">홈 화면에 추가한 점검표 앱을 쓰는 아이폰은, 사진이 브라우저(사파리) 쪽 점검표에 들어갑니다. 구글 연결이 되어 있으면 홈 화면 앱에서도 구글에서 불러와 보입니다.</p>
+  </section>
+
+  <p class="note"><a href="./">← 점검표 앱으로</a></p>
+</main>
+<script>
+const base=new URL("./",location.href).href;
+const code="javascript:(function(){if(location.host!=='hwangjaeyun.pythonanywhere.com'){alert('안전관리 사이트에서 눌러 주세요.');return}window.__scWin=window.open('"+base+"','sc_app');var s=document.createElement('script');s.charset='utf-8';s.src='"+base+"site-photos.js?t='+Date.now();document.body.appendChild(s)})()";
+document.getElementById("bm").href=code;
+document.getElementById("bm").addEventListener("click",e=>{e.preventDefault();document.getElementById("msg").textContent="";alert("이 버튼은 즐겨찾기 막대로 끌어다 놓아서 쓰세요. 안전관리 사이트에서 눌러야 동작합니다.");});
+document.getElementById("code").value=code;
+document.getElementById("copy").addEventListener("click",async()=>{
+  const m=document.getElementById("msg");
+  try{ await navigator.clipboard.writeText(code); m.textContent="복사했어요."; }
+  catch(e){ const t=document.getElementById("code"); t.focus(); t.select(); m.textContent="코드 칸을 길게 눌러 복사해 주세요."; }
+});
+</script>
+</body>
+</html>
