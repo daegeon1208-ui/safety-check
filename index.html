@@ -153,6 +153,21 @@ input[type=text]:focus,textarea:focus{outline:2px solid var(--focus);outline-off
 .thumb{width:96px;aspect-ratio:4/3;max-width:100%;border-radius:8px;border:1.5px dashed var(--line);background:var(--sunk);display:grid;place-items:center;overflow:hidden;font-size:11px;color:var(--muted);text-align:center;line-height:1.3;position:relative}
 .thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .thumb.has{border-style:solid}
+.thumb-btn{all:unset;display:block;width:100%;height:100%;cursor:zoom-in;-webkit-tap-highlight-color:transparent}
+.thumb-btn:focus-visible{outline:3px solid var(--focus);outline-offset:-3px}
+.thumb-zoom{position:absolute;right:4px;bottom:4px;width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.55);display:grid;place-items:center;pointer-events:none}
+.thumb-zoom svg{width:13px;height:13px;stroke:#fff}
+/* 사진 크게 보기 */
+.lb{position:fixed;inset:0;z-index:50;background:rgba(10,10,9,.92);display:flex;flex-direction:column}
+.lb[hidden]{display:none}
+.lb-top{display:flex;align-items:center;gap:8px;color:#f2f2ee;padding:calc(8px + env(safe-area-inset-top,0px)) max(12px,env(safe-area-inset-right,0px)) 8px max(12px,env(safe-area-inset-left,0px))}
+.lb-top b{flex:1;font-family:var(--f-display);font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lb-close{min-width:44px;min-height:44px;border-radius:50%;border:0;background:rgba(255,255,255,.16);color:#fff;display:grid;place-items:center;cursor:pointer}
+.lb-close svg{width:22px;height:22px}
+.lb-close:focus-visible{outline:3px solid #7AA2FF;outline-offset:2px}
+.lb-body{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:8px max(8px,env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) max(8px,env(safe-area-inset-left,0px));touch-action:pinch-zoom;overflow:auto}
+.lb-body img{max-width:100%;max-height:100%;object-fit:contain;display:block;border-radius:4px;box-shadow:0 4px 24px rgba(0,0,0,.5)}
+.lb-hint{color:#bdbdb4;font-size:12px;text-align:center;padding:0 16px calc(10px + env(safe-area-inset-bottom,0px))}
 .photo-ctl{display:grid;gap:6px;min-width:0}
 .btns{display:flex;gap:6px;flex-wrap:wrap}
 .btn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:7px 11px;font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:5px;min-height:36px}
@@ -305,6 +320,12 @@ a.primary{color:var(--bg);display:inline-flex;align-items:center}
     </div>
   </div>
 </div>
+<div class="lb" id="lbSheet" hidden role="dialog" aria-modal="true" aria-labelledby="lbTitle">
+  <div class="lb-top"><b id="lbTitle">사진</b>
+    <button class="lb-close" id="lbClose" type="button" aria-label="닫기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="lb-body" id="lbBody"><img id="lbImg" alt=""></div>
+  <div class="lb-hint">사진 바깥을 누르면 닫혀요 · 두 손가락으로 벌려 확대</div>
+</div>
 <div class="pv" id="pvSheet" hidden role="dialog" aria-modal="true" aria-labelledby="pvTitle">
   <div class="pv-top"><b id="pvTitle">미리보기</b>
     <button class="btn" id="pvZoom" type="button">크게</button>
@@ -359,7 +380,7 @@ const MONTHS = Object.keys(DEFAULT_TPLS).sort();
 /* 일일안전관리자 편성표 (11월 일일 안전관리자 활동 운영 지침, 2026.10.30) — 일요일은 비어 있음 */
 const ROSTERS = { "2026-11": {2:"배윤기",3:"김대건",4:"신상우",5:"배윤기",6:"신상우",7:"배윤기",9:"김용규",10:"최성기",11:"정병익",12:"김용규",13:"최성기",14:"신상우",16:"정병익",17:"김대건",18:"김용규",19:"정병익",20:"최성기",21:"김대건",23:"배윤기",24:"최성기",25:"김용규",26:"김대건",27:"정병익",28:"신상우",30:"김대건"} };
 function rosterOf(dateStr){ const [y,m,d]=dateStr.split("-").map(Number); const r=ROSTERS[`${y}-${String(m).padStart(2,"0")}`]; return r ? (r[d]||"") : ""; }
-const APP_VER="2026-12-04a";
+const APP_VER="2026-12-04b";
 const EXTRA_ROWS = 2; // 엑셀 19·20행
 const WD = ["일","월","화","수","목","금","토"];
 
@@ -430,7 +451,7 @@ function renderDays(){
 /* ---------- 본문 ---------- */
 function photoBlock(id, slotLabel, p, caption){
   return `<div class="photo">
-    <div class="thumb ${p?"has":""}">${p?`<img src="${p}" alt="${esc(slotLabel)} 사진">`:`사진 없음<br>${esc(slotLabel)}`}</div>
+    <div class="thumb ${p?"has":""}">${p?`<button class="thumb-btn" type="button" data-view="${id}" data-label="${esc(slotLabel)}" aria-label="${esc(slotLabel)} 사진 크게 보기"><img src="${p}" alt="${esc(slotLabel)} 사진"></button><span class="thumb-zoom" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5M11 8v6M8 11h6"/></svg></span>`:`사진 없음<br>${esc(slotLabel)}`}</div>
     <div class="photo-ctl">
       <div class="btns">
         <button class="btn" type="button" data-cam="${id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>촬영</button>
@@ -754,6 +775,23 @@ document.addEventListener("paste",e=>{
   if(!id){ toast("사진을 넣을 칸의 '붙여넣기'를 먼저 눌러 주세요."); return; }
   e.preventDefault(); putPhoto(id, f);
 });
+/* 첨부 사진 크게 보기: 썸네일을 누르면 전체 화면, 닫기·바깥·Esc로 닫힘 */
+let lbReturn=null;
+function openLightbox(id, label, from){
+  const src=getPhoto(id); if(!src) return;
+  const img=$("#lbImg"); img.src=src; img.alt=(label||"")+" 사진";
+  $("#lbTitle").textContent=label||"사진";
+  lbReturn=from||null; $("#lbSheet").hidden=false; document.body.style.overflow="hidden";
+  $("#lbClose").focus({preventScroll:true});
+}
+function closeLightbox(){
+  const s=$("#lbSheet"); if(s.hidden) return;
+  s.hidden=true; $("#lbImg").removeAttribute("src"); document.body.style.overflow="";
+  if(lbReturn && document.contains(lbReturn)) lbReturn.focus({preventScroll:true}); lbReturn=null;
+}
+$("#lbClose").addEventListener("click",closeLightbox);
+$("#lbSheet").addEventListener("click",e=>{ if(e.target.id!=="lbImg" && !e.target.closest("#lbClose")) closeLightbox(); });
+document.addEventListener("keydown",e=>{ if(e.key==="Escape" && !$("#lbSheet").hidden){ e.preventDefault(); closeLightbox(); } });
 $("#fileCam").addEventListener("change",onFile);
 $("#fileLib").addEventListener("change",onFile);
 
@@ -772,6 +810,7 @@ document.addEventListener("click",e=>{
   if(b.dataset.cam){ photoTarget=b.dataset.cam; $("#fileCam").click(); return; }
   if(b.dataset.lib){ photoTarget=b.dataset.lib; $("#fileLib").click(); return; }
   if(b.dataset.paste){ pasteFromClipboard(b.dataset.paste); return; }
+  if(b.dataset.view){ openLightbox(b.dataset.view, b.dataset.label, b); return; }
   if(b.dataset.rot){ queueRotate(b.dataset.rot, b); return; }
   if(b.dataset.rm){ setPhoto(b.dataset.rm,null); rerenderFor(b.dataset.rm); markDirty(); return; }
   if(b.dataset.edit!==undefined){ const c=b.closest(".card"); const on=c.classList.toggle("editing");
