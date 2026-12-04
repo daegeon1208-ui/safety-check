@@ -240,7 +240,7 @@ a.primary{color:var(--bg);display:inline-flex;align-items:center}
 
 <main class="wrap">
   <nav class="jump" aria-label="바로가기">
-    <a href="#s-info">기본정보</a><a href="#s-check">중점관리 점검</a><a href="#s-extra">추가위험발굴</a><button class="chip-btn" type="button" data-roster>일일안전관리자 편성표</button><a class="ext-link" href="https://hwangjaeyun.pythonanywhere.com/" target="_blank" rel="noopener noreferrer">안전관리 사이트<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
+    <a href="#s-info">기본정보</a><a href="#s-check">중점관리 점검</a><a href="#s-extra">추가위험발굴</a><button class="chip-btn" type="button" data-roster>일일안전관리자 편성표</button><a class="ext-link" href="https://hwangjaeyun.pythonanywhere.com/" target="_blank" rel="noopener noreferrer">안전관리 사이트<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a><a href="site-photos.html" target="_blank" rel="noopener">사이트 사진 가져오기</a>
   </nav>
 
   <section id="s-info">
@@ -1037,13 +1037,62 @@ document.addEventListener("click",e=>{
 });
 
 /* ---------- 시작 ---------- */
-(async function start(){
+const started=(async function start(){
   refreshCloudBadge();
   const now=new Date(), nowYm=`${now.getFullYear()}-${pad(now.getMonth()+1)}`;
   const ym = MONTHS.includes(nowYm) ? nowYm : MONTHS[MONTHS.length-1];
   await openMonth(ym);
   if(cloud.url) pushPending();
 })();
+
+/* ---------- 안전관리 사이트 사진 받기 (사이트에서 북마클릿 site-photos.js가 보냄) ---------- */
+const SITE_ORIGIN="https://hwangjaeyun.pythonanywhere.com";
+const normRisk=t=>String(t||"").replace(/\s+/g,"");
+let siteJob=Promise.resolve(), siteSeen={};
+async function siteOpenDay(day){
+  const ym=day.slice(0,7);
+  if(!MONTHS.includes(ym)) return `${+ym.slice(5)}월 점검표 양식이 아직 없어요.`;
+  await started;
+  if(ymKey()!==ym) await openMonth(ym, +day.slice(8));
+  else if(cur!==day) await selectDay(day);
+  return "";
+}
+async function siteImport(d){
+  const err=await siteOpenDay(d.day); if(err) return {error:err};
+  const slots=[];
+  (d.items||[]).forEach(p=>{
+    const i=tpl.items.findIndex(it=>normRisk(it.risk)===normRisk(p.risk));
+    const k=`${i+1}-${(+p.j)+1}`;
+    if(i<0 || !rec.results[k] || typeof p.data!=="string" || !p.data.startsWith("data:image/")) return;
+    slots.push({k,p});
+  });
+  const full=slots.filter(x=>rec.results[x.k].photo);
+  let replace=false;
+  if(full.length) replace=confirm(`안전관리 사이트 사진 ${slots.length}장을 넣습니다.\n이미 사진이 있는 ${full.length}칸도 사이트 사진으로 바꿀까요?\n(취소: 빈 칸에만 넣기)`);
+  let added=0, kept=0;
+  slots.forEach(({k,p})=>{
+    if(rec.results[k].photo && !replace){ kept++; return; }
+    setPhoto("m:"+k, p.data); added++;
+  });
+  if(added){ const y=window.scrollY; renderAll(); window.scrollTo({top:y}); markDirty(); }
+  toast(added ? `안전관리 사이트 사진 ${added}장을 넣었습니다` : "넣을 사이트 사진이 없어요");
+  return {added, kept};
+}
+window.addEventListener("message",e=>{
+  if(e.origin!==SITE_ORIGIN || !e.source) return;
+  const d=e.data||{}; if(typeof d.id!=="string" || !/^\d{4}-\d{2}-\d{2}$/.test(d.day||"")) return;
+  const reply=m=>{ try{ e.source.postMessage({...m,id:d.id}, SITE_ORIGIN); }catch(x){} };
+  if(d.type==="sc-hello"){
+    if(siteSeen["h"+d.id]) return; siteSeen["h"+d.id]=1;
+    siteJob=siteJob.then(async()=>{ const error=await siteOpenDay(d.day);
+      reply(error ? {type:"sc-want",error} : {type:"sc-want",risks:tpl.items.map(it=>it.risk)}); }).catch(()=>{});
+  }else if(d.type==="sc-site-photos" && Array.isArray(d.items)){
+    reply({type:"sc-got"});
+    if(siteSeen["p"+d.id]) return; siteSeen["p"+d.id]=1;
+    siteJob=siteJob.then(async()=>reply({type:"sc-done",...await siteImport(d)}))
+      .catch(x=>reply({type:"sc-done",error:"사진을 넣지 못했어요."}));
+  }
+});
 })();
 </script>
 
