@@ -101,6 +101,7 @@ table.roster tr.today td.d{color:var(--brand)}
 .roster-sum{display:flex;flex-wrap:wrap;gap:6px}
 .roster-sum span{font-size:12px;background:var(--sunk);border-radius:6px;padding:3px 8px}
 nav.jump a{flex:0 0 auto;font-size:13px;font-weight:500;color:var(--ink);text-decoration:none;padding:6px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface)}
+nav.jump a.ext-link{display:inline-flex;align-items:center;gap:4px;font-weight:600;border-color:var(--ink)}
 
 section{margin-top:22px;display:grid;gap:10px;scroll-margin-top:150px}
 h2{font-family:var(--f-display);font-size:15px;font-weight:700;margin:0;display:flex;align-items:baseline;gap:8px;letter-spacing:-.01em}
@@ -224,7 +225,7 @@ a.primary{color:var(--bg);display:inline-flex;align-items:center}
 
 <main class="wrap">
   <nav class="jump" aria-label="바로가기">
-    <a href="#s-info">기본정보</a><a href="#s-check">중점관리 점검</a><a href="#s-extra">추가위험발굴</a><button class="chip-btn" type="button" data-roster>일일안전관리자 편성표</button>
+    <a href="#s-info">기본정보</a><a href="#s-check">중점관리 점검</a><a href="#s-extra">추가위험발굴</a><button class="chip-btn" type="button" data-roster>일일안전관리자 편성표</button><a class="ext-link" href="https://hwangjaeyun.pythonanywhere.com/" target="_blank" rel="noopener noreferrer">안전관리 사이트<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>
   </nav>
 
   <section id="s-info">
@@ -358,7 +359,7 @@ const MONTHS = Object.keys(DEFAULT_TPLS).sort();
 /* 일일안전관리자 편성표 (11월 일일 안전관리자 활동 운영 지침, 2026.10.30) — 일요일은 비어 있음 */
 const ROSTERS = { "2026-11": {2:"배윤기",3:"김대건",4:"신상우",5:"배윤기",6:"신상우",7:"배윤기",9:"김용규",10:"최성기",11:"정병익",12:"김용규",13:"최성기",14:"신상우",16:"정병익",17:"김대건",18:"김용규",19:"정병익",20:"최성기",21:"김대건",23:"배윤기",24:"최성기",25:"김용규",26:"김대건",27:"정병익",28:"신상우",30:"김대건"} };
 function rosterOf(dateStr){ const [y,m,d]=dateStr.split("-").map(Number); const r=ROSTERS[`${y}-${String(m).padStart(2,"0")}`]; return r ? (r[d]||"") : ""; }
-const APP_VER="2026-12-03a";
+const APP_VER="2026-12-04a";
 const EXTRA_ROWS = 2; // 엑셀 19·20행
 const WD = ["일","월","화","수","목","금","토"];
 
