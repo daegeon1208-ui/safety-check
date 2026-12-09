@@ -46,6 +46,9 @@ function doPost(e) {
     if (req.action === 'drawingFile') { const me = auth_(req); gate_(req.id, me, req); return out_({ ok: true, data: drawingFile_(req.id) }); }   // 읽기만 하는 큰 요청은 잠금 없이
     if (req.action === 'photo') { auth_(req); const r = photoSized_(req.id, req.size); return out_({ ok: true, data: r.data, sz: r.sz }); }
     if (req.action === 'savePhotos') { const me = auth_(req); gate_(req.drawingId, me, req); return out_({ ok: true, ids: savePhotos_(req, me) }); }   // 사진 저장은 잠금 밖에서 (여러 핀을 동시에 올릴 수 있게, 3.79)
+    // 4.72 읽기만 하는 요청은 잠금 없이 바로 처리한다 (8초마다 오는 핀 받기 등이 저장·호출 요청 뒤에 줄 서서 느려지던 것)
+    if (READ_ONLY[req.action]) { READ_MEMO = {}; const me = auth_(req); return out_(readOnly_(req, me)); }
+    READ_MEMO = null;
     const lock = LockService.getScriptLock(); lock.waitLock(25000);
     try {
       if (req.action === 'login') return out_(Object.assign({ ok: true }, login_(req)));
@@ -103,6 +106,21 @@ function doPost(e) {
   }
 }
 
+const READ_ONLY = { ping: 1, drawings: 1, settings: 1, users: 1, notes: 1, pins: 1, userList: 1, myFeedback: 1, feedbackList: 1 };
+let READ_MEMO = null;   // 읽기 전용 요청 안에서만: 같은 시트를 여러 번 읽지 않게 기억해 둔다
+function readOnly_(req, me) {
+  switch (req.action) {
+    case 'ping': ss_(); return { ok: true, time: Date.now(), me: me };
+    case 'drawings': return { ok: true, drawings: drawings_(me), notes: notes_(me), settings: settings_(), me: me };
+    case 'settings': return { ok: true, settings: settings_() };
+    case 'users': return { ok: true, users: users_(me) };
+    case 'notes': return { ok: true, notes: notes_(me) };
+    case 'pins': gate_(req.drawingId, me, req); return { ok: true, pins: pins_(req.drawingId), ver: drawingVer_(req.drawingId), comments: comments_(req.drawingId), time: Date.now() };
+    case 'userList': return { ok: true, users: userList_(me) };
+    case 'myFeedback': return { ok: true, list: feedbacks_(me, false) };
+    case 'feedbackList': return { ok: true, list: feedbacks_(me, true) };
+  }
+}
 /* ---------- 시트·폴더 ---------- */
 let SS__ = null;   // 4.24 한 번의 요청 안에서는 시트를 한 번만 연다 (요청마다 여러 번 열던 것이 느렸음)
 function ss_() {
@@ -118,6 +136,8 @@ function ss_() {
     p.getRange(1, 1, 1, P_COLS.length).setValues([P_COLS]); p.setFrozenRows(1);
     props.setProperty('PINS_SS_ID', ss.getId());
   }
+  const cache = CacheService.getScriptCache(), okKey = 'ssok_' + ss.getId() + '_' + D_COLS.length;
+  if (cache.get(okKey)) { SS__ = ss; return ss; }   // 4.72 시트 칸·탭 확인은 6시간에 한 번만 (요청마다 하던 것이 느렸음)
   const dh = ss.getSheetByName('도면').getRange(1, 1, 1, D_COLS.length);   // 예전 시트에 새 칸(ver) 머리글 추가
   if (dh.getValues()[0][D_COLS.length - 1] !== D_COLS[D_COLS.length - 1]) dh.setValues([D_COLS]);
   if (!ss.getSheetByName('알림')) {   // 협업 요청·완료 알림
@@ -136,6 +156,7 @@ function ss_() {
     const u = ss.insertSheet('사용자');
     u.getRange(1, 1, 1, U_COLS.length).setValues([U_COLS]); u.setFrozenRows(1);
   }
+  try { cache.put(okKey, '1', 21600); } catch (e) {}
   SS__ = ss;
   return ss;
 }
@@ -148,6 +169,10 @@ function folder_(parts) {
   return f;
 }
 function rows_(name) {   // [{row, obj}]
+  if (READ_MEMO) { if (!READ_MEMO[name]) READ_MEMO[name] = rows0_(name); return READ_MEMO[name]; }
+  return rows0_(name);
+}
+function rows0_(name) {
   const sh = ss_().getSheetByName(name), n = sh.getLastRow();
   if (n < 2) return { sh, list: [] };
   const cols = name === '도면' ? D_COLS : name === '사용자' ? U_COLS : name === '알림' ? N_COLS : name === '댓글' ? C_COLS : P_COLS;
@@ -578,17 +603,17 @@ function editComment_(id, text, me, req) {
 }
 /* 핀 호출: 고른 사람에게 '이 핀 좀 봐 주세요' 알림 (알림을 누르면 그 핀이 열린다)
    4.69: 협업 도면을 볼 수 없는 사람(초대받지 않은 사람)에게는 보내지 않고 outside 로 돌려준다 */
-function who_(name) {
-  const U = rows_('사용자').list, u = U.find(x => String(x.name).trim() === name);
+function who_(name, U) {
+  U = U || rows_('사용자').list; const u = U.find(x => String(x.name).trim() === name);
   return { name: name, admin: !!(u && userOut_(u).admin) };
 }
 function callPin_(req, me) {
   const users = users_({ admin: true }), msg = String(req.text || '').trim().slice(0, 300), lb = String(req.label || '').slice(0, 40);
-  const o = rows_('도면').list.find(x => x.id === req.drawingId), pins = rows_('핀').list;
+  const o = rows_('도면').list.find(x => x.id === req.drawingId), pins = rows_('핀').list, U = rows_('사용자').list;
   let sent = 0; const outside = [];
   (req.to || []).map(x => String(x || '').trim()).forEach(name => {
     if (!name || name === me.name || users.indexOf(name) < 0) return;
-    if (o && !o.owner && !canSee_(o, who_(name), pins)) { outside.push(name); return; }
+    if (o && !o.owner && !canSee_(o, who_(name, U), pins)) { outside.push(name); return; }
     addNote_({ to: name, type: 'call', from: me.name, drawingId: req.drawingId, pinId: req.pinId || '', text: lb + '\n' + msg }); sent++;
   });
   return { sent: sent, outside: outside };
@@ -596,8 +621,8 @@ function callPin_(req, me) {
 /* 4.69 협업 제안: 초대 권한이 없는 사람이 '이 사람도 넣어 주세요'를 올린 사람(없으면 관리자들)에게 알림으로 보낸다 */
 function suggestInvite_(req, me) {
   const o = rows_('도면').list.find(x => x.id === req.drawingId); if (!o || o.deleted === 'true' || o.owner) throw new Error('도면이 없습니다');
-  const users = users_({ admin: true }), pins = rows_('핀').list;
-  const names = (req.names || []).map(x => String(x || '').trim()).filter(n => n && users.indexOf(n) >= 0 && !canSee_(o, who_(n), pins));
+  const users = users_({ admin: true }), pins = rows_('핀').list, U = rows_('사용자').list;
+  const names = (req.names || []).map(x => String(x || '').trim()).filter(n => n && users.indexOf(n) >= 0 && !canSee_(o, who_(n, U), pins));
   if (!names.length) return { sent: 0, to: [] };
   let to = o.by && users.indexOf(o.by) >= 0 ? [o.by] : rows_('사용자').list.filter(u => userOut_(u).admin).map(u => String(u.name).trim());
   to = to.filter(n => n && n !== me.name);
