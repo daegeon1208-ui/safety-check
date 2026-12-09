@@ -184,8 +184,18 @@ input[type=text]:focus,textarea:focus{outline:2px solid var(--focus);outline-off
 footer.bot{position:fixed;left:0;right:0;bottom:0;background:var(--surface);border-top:1px solid var(--line);padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-top:10px;padding-bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:5}
 .bot-in{max-width:720px;margin:0 auto;display:grid;gap:8px}
 .bot-in .note{font-size:12px;color:var(--bad);text-align:center}
-.bot-btns{display:grid;grid-template-columns:1fr 1.5fr 1fr;gap:8px}
-.bot-btns > *{min-height:46px;justify-content:center;font-size:15px}
+.bot-btns{display:grid;grid-template-columns:1fr 1.4fr 1fr 1fr;gap:8px}
+/* 바로 인쇄: 인쇄할 때는 앱 화면을 숨기고 원본 양식 그림만 A4 가로로 찍는다 */
+#printArea{display:none}
+@media print{
+  @page{size:A4 landscape;margin:0}
+  html,body{background:#fff!important;margin:0!important;padding:0!important}
+  body > *:not(#printArea){display:none!important}
+  #printArea{display:block!important}
+  #printArea img{display:block;width:297mm;height:209.5mm;object-fit:contain;break-after:page;page-break-after:always}
+  #printArea img:last-child{break-after:auto;page-break-after:auto}
+}
+.bot-btns > *{min-height:46px;justify-content:center;font-size:15px;white-space:nowrap;padding-left:6px;padding-right:6px}
 .bot-btns .btn.reset{color:var(--bad)}
 .fmt{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:10px;padding:3px;gap:3px;background:var(--bg)}
 .fmt button{border:0;background:none;border-radius:8px;min-height:42px;font-size:15px;font-weight:700;color:var(--muted);cursor:pointer}
@@ -194,7 +204,7 @@ footer.bot{position:fixed;left:0;right:0;bottom:0;background:var(--surface);bord
 .pv{position:fixed;inset:0;z-index:40;background:#3b3d38;display:flex;flex-direction:column}
 .pv-top{display:flex;align-items:center;gap:8px;background:var(--surface);color:var(--ink);padding:calc(8px + env(safe-area-inset-top,0px)) max(12px,env(safe-area-inset-right,0px)) 8px max(12px,env(safe-area-inset-left,0px));border-bottom:1px solid var(--line)}
 .pv-top b{flex:1;font-family:var(--f-display);font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pv-top .btn{min-height:40px}
+.pv-top .btn{min-height:40px;white-space:nowrap;padding-left:10px;padding-right:10px}
 .pv-body{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding:12px;touch-action:pan-x pan-y pinch-zoom}
 .pv-body canvas{display:block;width:100%;height:auto;margin:0 auto 12px;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.35)}
 .pv-body.zoom canvas{width:250%;max-width:none}
@@ -274,6 +284,7 @@ a.primary{color:var(--bg);display:inline-flex;align-items:center}
   <div class="bot-btns">
     <button class="btn ghost reset" id="resetBtn" type="button">초기화</button>
     <button class="primary" id="pdfBtn" type="button">내보내기</button>
+    <button class="btn" id="printBtn" type="button">인쇄</button>
     <button class="btn" id="viewBtn" type="button">미리보기</button>
   </div>
 </div></footer>
@@ -329,11 +340,23 @@ a.primary{color:var(--bg);display:inline-flex;align-items:center}
 <div class="pv" id="pvSheet" hidden role="dialog" aria-modal="true" aria-labelledby="pvTitle">
   <div class="pv-top"><b id="pvTitle">미리보기</b>
     <button class="btn" id="pvZoom" type="button">크게</button>
+    <button class="btn" id="pvPrint" type="button">인쇄</button>
     <button class="btn" id="pvExport" type="button">내보내기</button>
     <button class="btn ghost" id="pvClose" type="button">닫기</button></div>
   <div class="pv-body" id="pvBody"></div>
 </div>
 <div class="toast" id="toast" role="status"></div>
+<div class="sheet" id="printSheet" hidden>
+  <div class="sheet-in" role="dialog" aria-modal="true" aria-labelledby="printTitle">
+    <h3 id="printTitle">인쇄</h3>
+    <p id="printMsg"></p>
+    <div class="sheet-btns pdf-btns">
+      <button class="primary pdf-share" id="printGo" type="button" hidden>프린터로 인쇄</button>
+      <button class="btn ghost" id="printClose" type="button" style="grid-column:1 / -1">닫기</button>
+    </div>
+  </div>
+</div>
+<div id="printArea" aria-hidden="true"></div>
 
 <div class="sheet" id="cloudSheet" hidden>
   <form class="sheet-in" id="cloudForm" role="dialog" aria-modal="true" aria-labelledby="cloudTitle">
@@ -380,7 +403,7 @@ const MONTHS = Object.keys(DEFAULT_TPLS).sort();
 /* 일일안전관리자 편성표 (11월 일일 안전관리자 활동 운영 지침, 2026.10.30) — 일요일은 비어 있음 */
 const ROSTERS = { "2026-11": {2:"배윤기",3:"김대건",4:"신상우",5:"배윤기",6:"신상우",7:"배윤기",9:"김용규",10:"최성기",11:"정병익",12:"김용규",13:"최성기",14:"신상우",16:"정병익",17:"김대건",18:"김용규",19:"정병익",20:"최성기",21:"김대건",23:"배윤기",24:"최성기",25:"김용규",26:"김대건",27:"정병익",28:"신상우",30:"김대건"} };
 function rosterOf(dateStr){ const [y,m,d]=dateStr.split("-").map(Number); const r=ROSTERS[`${y}-${String(m).padStart(2,"0")}`]; return r ? (r[d]||"") : ""; }
-const APP_VER="2026-12-04b";
+const APP_VER="2026-12-09a";
 const EXTRA_ROWS = 2; // 엑셀 19·20행
 const WD = ["일","월","화","수","목","금","토"];
 
@@ -850,7 +873,8 @@ async function loadLibs(ym){
 /* 점검자 미입력 알림 */
 let skipInspector=false;
 $("#warnFill").addEventListener("click",()=>{ $("#warnSheet").hidden=true; const el=$("#inspector"); el.scrollIntoView({block:"center"}); el.focus(); });
-$("#warnGo").addEventListener("click",()=>{ $("#warnSheet").hidden=true; skipInspector=true; $("#pdfBtn").click(); });
+let warnNext="#pdfBtn";
+$("#warnGo").addEventListener("click",()=>{ $("#warnSheet").hidden=true; skipInspector=true; $(warnNext).click(); });
 $("#resetBtn").addEventListener("click",()=>{
   $("#resetTitle").textContent=`${dotDate(cur)} 기록을 모두 지울까요?`;
   $("#resetMsg").textContent="점검 결과, 의견, 사진, 추가위험발굴 내용이 모두 지워지고 되돌릴 수 없어요."+(cloud.url?" 구글에 저장된 이 날 기록도 빈 상태로 바뀌어요.":"");
@@ -911,7 +935,7 @@ async function prepareExport(){
 }
 $("#pdfBtn").addEventListener("click", async ()=>{
   if(saveT){ clearTimeout(saveT); await saveNow(); }
-  if(!(rec.inspector||"").trim() && !skipInspector){ $("#warnSheet").hidden=false; return; }
+  if(!(rec.inspector||"").trim() && !skipInspector){ warnNext="#pdfBtn"; $("#warnSheet").hidden=false; return; }
   skipInspector=false;
   $("#pvSheet").hidden=true;
   $("#pdfSheet").hidden=false;
@@ -958,6 +982,48 @@ $("#viewBtn").addEventListener("click", async ()=>{
 $("#pvZoom").addEventListener("click",()=>{ const z=$("#pvBody").classList.toggle("zoom"); $("#pvZoom").textContent=z?"작게":"크게"; });
 $("#pvClose").addEventListener("click",()=>{ pvJob++; $("#pvSheet").hidden=true; $("#pvBody").innerHTML=""; });
 $("#pvExport").addEventListener("click",()=>{ $("#pdfBtn").click(); });
+/* 바로 인쇄: PDF 저장 없이 내보내기와 같은 원본 양식(A4 가로 2쪽)을 그림으로 그려 인쇄 창을 연다 */
+let printJob=0, printUrls=[];
+function clearPrintArea(){ printUrls.forEach(u=>URL.revokeObjectURL(u)); printUrls=[]; $("#printArea").innerHTML=""; }
+function openPrint(){ try{ window.print(); }catch(e){ $("#printMsg").textContent="이 브라우저는 인쇄 창을 열지 못해요. 내보내기 → PDF 저장 후 인쇄해 주세요."; } }
+$("#printBtn").addEventListener("click", async ()=>{
+  if(saveT){ clearTimeout(saveT); await saveNow(); }
+  if(!(rec.inspector||"").trim() && !skipInspector){ warnNext="#printBtn"; $("#warnSheet").hidden=false; return; }
+  skipInspector=false;
+  const job=++printJob;
+  $("#printGo").hidden=true;
+  $("#printTitle").textContent=`인쇄 · ${dotDate(cur)}`;
+  $("#printMsg").textContent="원본 양식(A4 가로, 점검표 + 사진대지 2쪽)으로 인쇄 준비 중…";
+  $("#printSheet").hidden=false;
+  try{
+    const [f]=await Promise.all([makeFile("pdf"), loadPdfjs()]);
+    const pdf=await pdfjsLib.getDocument({data:f.bytes}).promise;
+    const urls=[];
+    for(let i=1;i<=pdf.numPages;i++){
+      const page=await pdf.getPage(i);
+      const vp=page.getViewport({scale:200/72});   // 약 200dpi: 글자가 또렷하고 사진도 충분
+      const cv=document.createElement("canvas"); cv.width=Math.round(vp.width); cv.height=Math.round(vp.height);
+      const ctx=cv.getContext("2d"); ctx.fillStyle="#fff"; ctx.fillRect(0,0,cv.width,cv.height);
+      await page.render({canvasContext:ctx, viewport:vp}).promise;
+      const blob=await new Promise(r=>cv.toBlob(r,"image/png"));
+      urls.push(URL.createObjectURL(blob));
+      if(job!==printJob){ urls.forEach(u=>URL.revokeObjectURL(u)); return; }
+    }
+    clearPrintArea(); printUrls=urls;
+    const area=$("#printArea");
+    await Promise.all(urls.map(u=>new Promise(res=>{ const im=new Image(); im.onload=im.onerror=res; im.alt=""; im.src=u; area.appendChild(im); })));
+    if(job!==printJob) return;
+    $("#printMsg").textContent=`${f.name.replace(/\.pdf$/,"")} ${pdf.numPages}쪽 준비됐어요. 인쇄 창에서 프린터를 고르고 용지는 A4 가로로 인쇄해 주세요. 창이 안 뜨면 아래 버튼을 눌러 주세요.`;
+    $("#printGo").hidden=false;
+    openPrint();
+  }catch(err){
+    if(job===printJob) $("#printMsg").textContent="인쇄 준비를 못 했어요. 인터넷에 연결된 상태에서 다시 눌러 주세요.";
+  }
+});
+$("#printGo").addEventListener("click", openPrint);
+$("#pvPrint").addEventListener("click",()=>{ $("#printBtn").click(); });
+$("#printClose").addEventListener("click",()=>{ printJob++; $("#printSheet").hidden=true; });
+$("#printSheet").addEventListener("click",e=>{ if(e.target.id==="printSheet"){ printJob++; $("#printSheet").hidden=true; } });
 /* 보내기: 안드로이드는 파일과 제목(title)을 같이 넘기면 카톡 등이 파일을 못 받거나 공유가 실패하는 경우가 있어 파일만 넘긴다.
    바로 보내기가 안 되면 휴대폰에 저장하고 첨부 방법을 알려 준다. */
 const UA=navigator.userAgent||"";
