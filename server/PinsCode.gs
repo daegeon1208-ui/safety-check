@@ -67,7 +67,8 @@ function doPost(e) {
         case 'pushToken': return out_({ ok: true, n: pushToken_(req.token, !!req.on, req.ua, me) });
         case 'pushTest': return out_({ ok: true, sent: pushTo_(me.name, { type: 'test', from: '핀톡', text: '휴대폰 알림이 잘 옵니다.' }) });
         case 'tourAll': return out_({ ok: true, sent: tourAll_(me) });
-        case 'callPin': gate_(req.drawingId, me, req); return out_({ ok: true, sent: callPin_(req, me) });
+        case 'callPin': { gate_(req.drawingId, me, req); const r = callPin_(req, me); return out_({ ok: true, sent: r.sent, outside: r.outside }); }
+        case 'suggestInvite': gate_(req.drawingId, me, req); return out_(Object.assign({ ok: true }, suggestInvite_(req, me)));
         case 'feedback': return out_({ ok: true, list: addFeedback_(req.kind, req.text, me) });
         case 'myFeedback': return out_({ ok: true, list: feedbacks_(me, false) });
         case 'feedbackList': return out_({ ok: true, list: feedbacks_(me, true) });
@@ -575,15 +576,38 @@ function editComment_(id, text, me, req) {
   if (c.text !== text) { c.text = text; c.edited = Date.now(); writeRow_(sh, C_COLS, c._row, c); }
   return comments_(c.drawingId);
 }
-/* 핀 호출: 고른 사람에게 '이 핀 좀 봐 주세요' 알림 (알림을 누르면 그 핀이 열린다) */
+/* 핀 호출: 고른 사람에게 '이 핀 좀 봐 주세요' 알림 (알림을 누르면 그 핀이 열린다)
+   4.69: 협업 도면을 볼 수 없는 사람(초대받지 않은 사람)에게는 보내지 않고 outside 로 돌려준다 */
+function who_(name) {
+  const U = rows_('사용자').list, u = U.find(x => String(x.name).trim() === name);
+  return { name: name, admin: !!(u && userOut_(u).admin) };
+}
 function callPin_(req, me) {
   const users = users_({ admin: true }), msg = String(req.text || '').trim().slice(0, 300), lb = String(req.label || '').slice(0, 40);
-  let sent = 0;
+  const o = rows_('도면').list.find(x => x.id === req.drawingId), pins = rows_('핀').list;
+  let sent = 0; const outside = [];
   (req.to || []).map(x => String(x || '').trim()).forEach(name => {
     if (!name || name === me.name || users.indexOf(name) < 0) return;
+    if (o && !o.owner && !canSee_(o, who_(name), pins)) { outside.push(name); return; }
     addNote_({ to: name, type: 'call', from: me.name, drawingId: req.drawingId, pinId: req.pinId || '', text: lb + '\n' + msg }); sent++;
   });
-  return sent;
+  return { sent: sent, outside: outside };
+}
+/* 4.69 협업 제안: 초대 권한이 없는 사람이 '이 사람도 넣어 주세요'를 올린 사람(없으면 관리자들)에게 알림으로 보낸다 */
+function suggestInvite_(req, me) {
+  const o = rows_('도면').list.find(x => x.id === req.drawingId); if (!o || o.deleted === 'true' || o.owner) throw new Error('도면이 없습니다');
+  const users = users_({ admin: true }), pins = rows_('핀').list;
+  const names = (req.names || []).map(x => String(x || '').trim()).filter(n => n && users.indexOf(n) >= 0 && !canSee_(o, who_(n), pins));
+  if (!names.length) return { sent: 0, to: [] };
+  let to = o.by && users.indexOf(o.by) >= 0 ? [o.by] : rows_('사용자').list.filter(u => userOut_(u).admin).map(u => String(u.name).trim());
+  to = to.filter(n => n && n !== me.name);
+  const N = rows_('알림').list, txt = names.join(',') + '\n' + String(req.label || '').slice(0, 40);
+  let sent = 0;
+  to.forEach(t => {
+    if (N.some(n => n.type === 'suggest' && n.to === t && n.drawingId === o.id && n.text === txt && n.read !== 'true')) return;   // 아직 안 읽은 같은 제안은 다시 보내지 않음
+    addNote_({ to: t, type: 'suggest', from: me.name, drawingId: o.id, pinId: req.pinId || '', text: txt }); sent++;
+  });
+  return { sent: sent, to: to };
 }
 /* 문의·개선사항: 누구나 보내고, 관리자는 읽고 답장(답장은 보낸 사람에게 알림) */
 function fbOut_(f) { return { id: f.id, from: f.from, kind: f.kind || '', text: String(f.text || ''), created: +f.created || 0, state: f.state || '', reply: String(f.reply || ''), repliedAt: +f.repliedAt || 0, repliedBy: f.repliedBy || '' }; }
@@ -701,7 +725,7 @@ function pushAccess_() {
   const j = JSON.parse(r.getContentText() || '{}'); if (!j.access_token) throw new Error('푸시 인증 실패: ' + r.getContentText().slice(0, 200));
   c.put('PUSH_AT', j.access_token, 3000); return j.access_token;
 }
-const PUSH_TITLE = { done: '조치 완료', comment: '새 댓글', call: '핀 호출', invite: '협업 요청', feedback: '문의·개선사항', reply: '문의 답장', test: '핀톡 알림' };
+const PUSH_TITLE = { done: '조치 완료', comment: '새 댓글', call: '핀 호출', invite: '협업 요청', suggest: '협업 제안', feedback: '문의·개선사항', reply: '문의 답장', test: '핀톡 알림' };
 function pushTo_(name, n) {
   const st = settings_(); if (!st.pushReady || !name) return 0;
   const { sh, list } = pushSheet_(), mine = list.filter(x => x.name === name); if (!mine.length) return 0;
