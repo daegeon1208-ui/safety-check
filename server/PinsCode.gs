@@ -473,7 +473,19 @@ function savePin_(p, photos, me) {
   const now = Date.now(), old = ex ? pinOut_(ex) : null;
   // 상태: 조치완료로 바뀌면 누른 사람과 시각을 서버에서 적는다
   let becameDone = false;
-  const tellOwner = q => { if (becameDone && old && old.by && old.by !== me.name) addNote_({ to: old.by, type: 'done', from: me.name, drawingId: q.drawingId, pinId: q.id, text: label_(q, list) }); };
+  const tellOwner = q => {
+    if (!old || !old.by || old.by === me.name) return;
+    if (becameDone) { addNote_({ to: old.by, type: 'done', from: me.name, drawingId: q.drawingId, pinId: q.id, text: label_(q, list) }); return; }
+    // 4.74 조치완료로 바꾸지 않아도, 다른 사람이 내 핀에 조치 후 사진을 더하거나 조치 후 코멘트를 남기면 알림 (type doneinfo)
+    const had = {}; (old.donePhotos || []).forEach(x => { if (x && x.id) had[x.id] = 1; });
+    const nPh = (q.donePhotos || []).filter(x => x && x.id && !had[x.id]).length;
+    const dt = String(q.doneText || ''), dtNew = dt.trim() && dt !== String(old.doneText || '');
+    if (!nPh && !dtNew) return;
+    const N = rows_('알림').list, ago = Date.now() - 10 * 60e3;   // 10분 안에 같은 사람이 같은 핀에 보낸 안 읽은 알림이 있으면 한 번만
+    if (N.some(n => n.type === 'doneinfo' && n.to === old.by && n.from === me.name && n.pinId === q.id && n.read !== 'true' && +n.created > ago)) return;
+    const what = [nPh ? String(nPh) : '', dtNew ? (dt.length > 60 ? dt.slice(0, 60) + '…' : dt) : ''];
+    addNote_({ to: old.by, type: 'doneinfo', from: me.name, drawingId: q.drawingId, pinId: q.id, text: label_(q, list) + '\n' + what[0] + '\n' + what[1] });
+  };
   const setDone = (q, status) => {
     const was = old ? old.status : 'open';
     q.status = status === 'done' ? 'done' : 'open';
@@ -750,7 +762,7 @@ function pushAccess_() {
   const j = JSON.parse(r.getContentText() || '{}'); if (!j.access_token) throw new Error('푸시 인증 실패: ' + r.getContentText().slice(0, 200));
   c.put('PUSH_AT', j.access_token, 3000); return j.access_token;
 }
-const PUSH_TITLE = { done: '조치 완료', comment: '새 댓글', call: '핀 호출', invite: '협업 요청', suggest: '협업 제안', feedback: '문의·개선사항', reply: '문의 답장', test: '핀톡 알림' };
+const PUSH_TITLE = { done: '조치 완료', doneinfo: '조치 후 내용', comment: '새 댓글', call: '핀 호출', invite: '협업 요청', suggest: '협업 제안', feedback: '문의·개선사항', reply: '문의 답장', test: '핀톡 알림' };
 function pushTo_(name, n) {
   const st = settings_(); if (!st.pushReady || !name) return 0;
   const { sh, list } = pushSheet_(), mine = list.filter(x => x.name === name); if (!mine.length) return 0;
@@ -758,7 +770,9 @@ function pushTo_(name, n) {
   const sa = JSON.parse(PropertiesService.getScriptProperties().getProperty('PINS_PUSH_SA'));
   const D = n.drawingId ? rows_('도면').list.find(x => x.id === n.drawingId) : null;
   const title = (PUSH_TITLE[n.type] || '핀톡') + (n.from ? ' · ' + n.from : '');
-  const lines = String(n.text || '').split('\n'), body = ((D && D.name ? D.name + ' ' : '') + lines.join(' ')).slice(0, 180);
+  let lines = String(n.text || '').split('\n');
+  if (n.type === 'doneinfo') lines = [lines[0] + ' 핀:', [lines[1] ? '조치 후 사진 ' + lines[1] + '장' : '', lines[2] ? '“' + lines[2] + '”' : ''].filter(Boolean).join(' · ')];
+  const body = ((D && D.name ? D.name + ' ' : '') + lines.join(' ')).slice(0, 180);
   const reqs = mine.map(x => ({ url: 'https://fcm.googleapis.com/v1/projects/' + sa.project_id + '/messages:send', method: 'post', contentType: 'application/json', muteHttpExceptions: true,
     headers: { Authorization: 'Bearer ' + at },
     payload: JSON.stringify({ message: { token: x.token, data: { title: title, body: body, type: String(n.type || ''), drawingId: String(n.drawingId || ''), pinId: String(n.pinId || ''), tag: String(n.drawingId || n.type || 'pintalk') },
