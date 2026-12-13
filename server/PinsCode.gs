@@ -45,6 +45,7 @@ function doPost(e) {
     if (String(req.pin) !== String(PIN)) return out_({ ok: false, error: 'PIN이 맞지 않습니다' });
     if (req.action === 'drawingFile') { const me = auth_(req); gate_(req.id, me, req); return out_({ ok: true, data: drawingFile_(req.id) }); }   // 읽기만 하는 큰 요청은 잠금 없이
     if (req.action === 'photo') { auth_(req); const r = photoSized_(req.id, req.size); return out_({ ok: true, data: r.data, sz: r.sz }); }
+    if (req.action === 'translate') { auth_(req); return out_({ ok: true, out: translate_(req.texts, req.to) }); }   // 4.76 사람이 쓴 내용(핀·댓글) 번역, 잠금 없이
     if (req.action === 'savePhotos') { const me = auth_(req); gate_(req.drawingId, me, req); return out_({ ok: true, ids: savePhotos_(req, me) }); }   // 사진 저장은 잠금 밖에서 (여러 핀을 동시에 올릴 수 있게, 3.79)
     // 4.72 읽기만 하는 요청은 잠금 없이 바로 처리한다 (8초마다 오는 핀 받기 등이 저장·호출 요청 뒤에 줄 서서 느려지던 것)
     if (READ_ONLY[req.action]) { READ_MEMO = {}; const me = auth_(req); return out_(readOnly_(req, me)); }
@@ -783,3 +784,22 @@ function pushTo_(name, n) {
   return sent;
 }
 function setup() { ss_(); folder_([]); Logger.log('시트: ' + ss_().getUrl()); }
+
+/* 4.76 번역: 앱 언어가 영어·중국어일 때 핀 내용·조치 코멘트·댓글을 구글 번역(LanguageApp)으로 바꿔 준다.
+   원문은 바꾸지 않는다. 같은 글은 6시간 동안 캐시에서 바로 돌려준다. */
+function translate_(texts, to) {
+  const T = { 'en': 'en', 'zh-CN': 'zh-CN' }[String(to || '')];
+  if (!T) throw new Error('지원하지 않는 언어입니다');
+  const list = (Array.isArray(texts) ? texts : []).slice(0, 60).map(t => String(t || '').slice(0, 3000));
+  const cache = CacheService.getScriptCache();
+  const key = t => 'tr:' + T + ':' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, t, Utilities.Charset.UTF_8));
+  const keys = list.map(key), hit = keys.length ? cache.getAll(keys) : {}, put = {};
+  const out = list.map((t, i) => {
+    if (!t.trim()) return '';
+    if (hit[keys[i]] != null) return hit[keys[i]];
+    try { const r = LanguageApp.translate(t, '', T); put[keys[i]] = r; return r; }
+    catch (e) { return null; }
+  });
+  try { if (Object.keys(put).length) cache.putAll(put, 21600); } catch (e) {}
+  return out;
+}
