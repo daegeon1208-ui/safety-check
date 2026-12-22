@@ -217,7 +217,13 @@ function saveSettings_(n, me) {
   if (!me.admin) throw new Error('관리자만 바꿀 수 있습니다');
   const o = settings_();
   if (n.site !== undefined) o.site = String(n.site || '').trim().slice(0, 80);
-  if (Array.isArray(n.vendors)) o.vendors = n.vendors.map(v => [String(v[0] || '').trim().slice(0, 40), String(v[1] || '').trim().slice(0, 40), Array.isArray(v[2]) ? v[2].map(String).slice(0, 10) : []]).filter(v => v[0]).slice(0, 80);
+  if (Array.isArray(n.vendors)) o.vendors = cleanVendors_(n.vendors).slice(0, 150);
+  // 4.84 현장 목록 관리: 팀 [키, 이름, 색, 핀 글자, 숨김], 공종 목록, 품질팀 종류
+  if (Array.isArray(n.teams)) o.teams = n.teams.map(t => [String(t[0] || '').trim().slice(0, 10), String(t[1] || '').trim().slice(0, 20), /^#[0-9A-Fa-f]{6}$/.test(t[2]) ? t[2] : '#6B7280', String(t[3] || '').trim().slice(0, 2), !!t[4]]).filter(t => t[0] && t[1]).slice(0, 20);
+  if (Array.isArray(n.works)) o.works = strList_(n.works, 150);
+  if (Array.isArray(n.qkinds)) o.qkinds = strList_(n.qkinds, 30);
+  if (Array.isArray(n.renames) && n.renames.length) renamePins_(n.renames);
+  if (n.clearDrawingVendors) clearDrawingVendors_();
   if (n.push !== undefined) {   // 휴대폰 알림: 웹 앱 설정(공개값)과 VAPID 공개 키
     const q = n.push || {}, cfg = q.cfg || {};
     o.push = q.vapid ? { vapid: String(q.vapid).trim(), cfg: { apiKey: String(cfg.apiKey || ''), projectId: String(cfg.projectId || ''), messagingSenderId: String(cfg.messagingSenderId || ''), appId: String(cfg.appId || '') } } : null;
@@ -329,7 +335,30 @@ function setLock_(id, pw, me) {
   return drawingOut_(o);
 }
 function vendorsOf_(t) { if (!t) return null; try { const a = JSON.parse(t); return Array.isArray(a) ? a : null; } catch (e) { return null; } }
-function cleanVendors_(list) { return (Array.isArray(list) ? list : []).map(v => [String(v[0] || '').trim().slice(0, 40), String(v[1] || '').trim().slice(0, 40), Array.isArray(v[2]) ? v[2].map(String).slice(0, 10) : []]).filter(v => v[0]).slice(0, 80); }
+function cleanVendors_(list) { return (Array.isArray(list) ? list : []).map(v => { const r = [String(v[0] || '').trim().slice(0, 40), String(v[1] || '').trim().slice(0, 40), Array.isArray(v[2]) ? v[2].map(String).slice(0, 20) : []];
+  if (v[3] && typeof v[3] === 'object') { const x = v[3]; r.push({ works: strList_(x.works || [], 20), contact: String(x.contact || '').trim().slice(0, 80), off: !!x.off }); }   // 4.84 공종 여러 개·연락처·사용 안 함
+  return r; }).filter(v => v[0]).slice(0, 150); }
+function strList_(a, max) { const out = []; (a || []).forEach(x => { const t = String(x || '').trim().slice(0, 40); if (t && out.indexOf(t) < 0) out.push(t); }); return out.slice(0, max); }
+/* 4.84 현장 목록에서 업체·공종 이름을 바꾸면 그 이름이 적힌 핀도 함께 바꾼다. r = [{k:'v'|'w', from, to}] */
+function renamePins_(rs) {
+  rs = rs.filter(r => r && (r.k === 'v' || r.k === 'w') && String(r.from || '').trim() && String(r.to || '').trim() && r.from !== r.to).slice(0, 50);
+  if (!rs.length) return 0;
+  const { sh, list } = rows_('핀'), now = Date.now(); let n = 0;
+  list.forEach(o => {
+    let x = {}; try { x = JSON.parse(o['data(JSON)'] || '{}'); } catch (e) { return; }
+    let ch = false;
+    rs.forEach(r => { const key = r.k === 'v' ? 'vendor' : 'work'; if (String(x[key] || '').trim() === String(r.from).trim()) { x[key] = String(r.to).trim(); ch = true; } });
+    if (!ch) return;
+    const q = pinOut_(o); q.vendor = x.vendor || ''; q.work = x.work || ''; q.trade = [q.vendor, q.work].filter(String).join(' '); q.updated = now;
+    writeRow_(sh, P_COLS, o._row, pinRow_(q)); n++;
+  });
+  return n;
+}
+/* 4.84 모든 도면이 현장 목록 하나를 쓰도록 도면마다 따로 둔 업체 목록을 비운다 */
+function clearDrawingVendors_() {
+  const { sh, list } = rows_('도면');
+  list.forEach(o => { if (o.vendors) { o.vendors = ''; writeRow_(sh, D_COLS, o._row, o); } });
+}
 function setVendors_(id, list) {   // 4.22 도면별 업체 목록
   const { sh, list: rows } = rows_('도면');
   const o = rows.find(x => x.id === id); if (!o) throw new Error('도면이 없습니다');
