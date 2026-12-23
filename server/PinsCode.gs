@@ -62,6 +62,9 @@ function doPost(e) {
         case 'logout': dropToks_(me.realName || me.name, req.tok); return out_({ ok: true });
         case 'mkInvite': return out_({ ok: true, inv: mkInvite_() });
         case 'setPin': setPin_(req.newPin, me); return out_({ ok: true });
+        case 'stopUser': return out_({ ok: true, users: stopUser_(req.name, !!req.stop, me) });
+        case 'removeMember': return out_({ ok: true, drawing: removeMember_(req.id, req.name, me) });
+        case 'restoreDrawing': return out_({ ok: true, drawing: restoreDrawing_(req.id, me) });
         case 'approveUser': return out_({ ok: true, users: approveUser_(req.name, !!req.ok, me) });
         case 'drawings': return out_({ ok: true, drawings: drawings_(me), notes: notes_(me), settings: settings_(), me: me });
         case 'settings': return out_({ ok: true, settings: settings_() });
@@ -114,7 +117,7 @@ function doPost(e) {
   }
 }
 
-const READ_ONLY = { ping: 1, drawings: 1, settings: 1, users: 1, notes: 1, pins: 1, userList: 1, myFeedback: 1, feedbackList: 1 };
+const READ_ONLY = { ping: 1, drawings: 1, settings: 1, users: 1, notes: 1, pins: 1, userList: 1, myFeedback: 1, feedbackList: 1, adminAll: 1 };
 let READ_MEMO = null;   // 읽기 전용 요청 안에서만: 같은 시트를 여러 번 읽지 않게 기억해 둔다
 function readOnly_(req, me) {
   switch (req.action) {
@@ -125,6 +128,7 @@ function readOnly_(req, me) {
     case 'notes': return { ok: true, notes: notes_(me) };
     case 'pins': gate_(req.drawingId, me, req); return { ok: true, pins: pins_(req.drawingId), ver: drawingVer_(req.drawingId), comments: comments_(req.drawingId), time: Date.now() };
     case 'userList': return { ok: true, users: userList_(me) };
+    case 'adminAll': return Object.assign({ ok: true, me: me, time: Date.now() }, adminAll_(me));
     case 'myFeedback': return { ok: true, list: feedbacks_(me, false) };
     case 'feedbackList': return { ok: true, list: feedbacks_(me, true) };
   }
@@ -207,6 +211,7 @@ function auth_(req) {
   if (!u) throw new Error('등록되지 않은 이름입니다');
   if (pw) checkPw_('u:' + name, u.salt, pw, u.hash, '비밀번호가 맞지 않습니다');   // 토큰으로 들어와도 비밀번호를 함께 보내면 확인한다 (비밀번호 바꾸기)
   if (u.state === 'wait') throw new Error(WAIT_MSG);
+  if (u.state === 'off') throw new Error(OFF_MSG);
   const me = userOut_(u);
   if (me.admin && pinNow_().length < 6) me.pinWeak = true;   // 관리자에게만: PIN을 바꾸라고 알려 준다
   if (me.admin && req.asUser) { me.admin = false; me.asUser = true; me.realName = me.name; me.name = me.name + TEST_TAG; }   // 관리자가 '일반 사용자 모드'로 시험할 때: 임시 테스트 계정(이름(테스트))으로
@@ -214,6 +219,7 @@ function auth_(req) {
 }
 /* ---------- 4.85 보안: PIN, 틀린 횟수 제한, 로그인 토큰, 초대 번호, 가입 승인 ---------- */
 const WAIT_MSG = '가입 승인을 기다리고 있어요. 관리자가 승인하면 로그인할 수 있어요';
+const OFF_MSG = '로그인이 필요합니다. 이 계정은 사용이 중지되어 있어요. 관리자에게 문의해 주세요';   // 4.88 관리자 페이지에서 사용 중지
 const props_ = () => PropertiesService.getScriptProperties();
 function propJson_(k) { try { return JSON.parse(props_().getProperty(k) || '{}') || {}; } catch (e) { return {}; } }
 /* 앱에서 바꾼 PIN(스크립트 속성)이 있으면 그것을, 없으면 스크립트에 적힌 PIN을 쓴다 */
@@ -359,15 +365,58 @@ function saveSettings_(n, me) {
 /* ---------- 사용자 관리 (관리자) ---------- */
 function userList_(me) {
   if (!me.admin) throw new Error('관리자만 볼 수 있습니다');
-  return rows_('사용자').list.filter(u => String(u.name).trim()).map(u => ({ name: String(u.name).trim(), admin: userOut_(u).admin, created: +u.created || 0, lastLogin: +u.lastLogin || 0, wait: u.state === 'wait' }));
+  return rows_('사용자').list.filter(u => String(u.name).trim()).map(u => ({ name: String(u.name).trim(), admin: userOut_(u).admin, created: +u.created || 0, lastLogin: +u.lastLogin || 0, wait: u.state === 'wait', off: u.state === 'off' }));
 }
 function setAdmin_(name, admin, me) {
   if (!me.admin) throw new Error('관리자만 바꿀 수 있습니다');
   const { sh, list } = rows_('사용자');
   const u = list.find(x => String(x.name).trim() === String(name || '').trim()); if (!u) throw new Error('없는 사용자입니다');
+  if (admin && (u.state === 'wait' || u.state === 'off')) throw new Error('지금 쓸 수 있는 계정만 관리자로 지정할 수 있습니다');
   if (!admin && list.filter(x => userOut_(x).admin).length <= 1 && userOut_(u).admin) throw new Error('관리자가 한 명은 있어야 합니다');
   u.admin = admin ? 'true' : 'false'; writeRow_(sh, U_COLS, u._row, u);
   return userList_(me);
+}
+/* 4.88 사용 중지(그만둔 사람 등): 로그인을 막고 모든 기기에서 로그아웃한다. 그 사람이 남긴 핀·사진·댓글은 그대로 둔다 */
+function stopUser_(name, stop, me) {
+  if (!me.admin) throw new Error('관리자만 할 수 있습니다');
+  name = String(name || '').trim();
+  if (name === (me.realName || me.name)) throw new Error('내 계정은 사용 중지할 수 없습니다');
+  const { sh, list } = rows_('사용자'), u = list.find(x => String(x.name).trim() === name); if (!u) throw new Error('없는 사용자입니다');
+  if (u.state === 'wait') throw new Error('아직 승인하지 않은 가입 신청입니다');
+  u.state = stop ? 'off' : ''; if (stop) u.admin = 'false';
+  writeRow_(sh, U_COLS, u._row, u);
+  if (stop) dropToks_(name);
+  return userList_(me);
+}
+/* ---------- 4.88 관리자 페이지 (데스크톱, pintalk/admin/) ----------
+   협업 도면의 핀·댓글과 사용자·문의·설정을 한 번에 보낸다. 개인 도면은 개수만 보내고 이름·내용은 보내지 않는다 */
+function adminAll_(me) {
+  if (!me.admin) throw new Error('관리자만 볼 수 있습니다');
+  const D = rows_('도면').list, shared = D.filter(o => !o.owner), ids = {}, sz = sizes_();
+  shared.forEach(o => { ids[o.id] = 1; });
+  return {
+    drawings: shared.map(o => Object.assign(drawingOut_(o), { size: +sz[o.id] || 0 })),
+    privateCount: D.filter(o => o.owner && o.deleted !== 'true').length,
+    pins: rows_('핀').list.filter(o => ids[o.drawingId] && o.deleted !== 'true').map(pinOut_),
+    comments: rows_('댓글').list.filter(c => ids[c.drawingId] && c.deleted !== 'true').map(commentOut_),
+    invites: rows_('알림').list.filter(n => n.type === 'invite' && n.state === 'pending' && ids[n.drawingId]).map(n => ({ to: n.to, drawingId: n.drawingId, created: +n.created || 0 })),
+    users: userList_(me), feedback: feedbacks_(me, true), settings: settings_()
+  };
+}
+/* 협업에서 빼기: 올린 사람과 관리자. 그 도면에 핀을 찍은 사람은 KEEP_PARTS 때문에 계속 볼 수 있다 */
+function removeMember_(id, name, me) {
+  const { sh, list } = rows_('도면'), o = list.find(x => x.id === id); if (!o || o.owner) throw new Error('도면이 없습니다');
+  if (!me.admin && !(o.by && o.by === me.name)) throw new Error('도면을 올린 사람과 관리자만 할 수 있습니다');
+  o.members = JSON.stringify(names_(o.members).filter(x => x !== String(name || '').trim())); o.updated = Date.now();
+  writeRow_(sh, D_COLS, o._row, o);
+  return drawingOut_(o);
+}
+/* 삭제한 협업 도면 되살리기 (삭제는 표시만 하므로 핀과 파일이 남아 있다) */
+function restoreDrawing_(id, me) {
+  if (!me.admin) throw new Error('관리자만 할 수 있습니다');
+  const { sh, list } = rows_('도면'), o = list.find(x => x.id === id); if (!o || o.owner) throw new Error('도면이 없습니다');
+  o.deleted = 'false'; o.updated = Date.now(); writeRow_(sh, D_COLS, o._row, o);
+  return drawingOut_(o);
 }
 function resetPw_(name, me) {
   if (!me.admin) throw new Error('관리자만 초기화할 수 있습니다');
@@ -397,6 +446,7 @@ function login_(req) {
   if (u) {
     checkPw_('u:' + name, u.salt, pw, u.hash, '비밀번호가 맞지 않습니다');
     if (u.state === 'wait') throw new Error(WAIT_MSG);
+    if (u.state === 'off') throw new Error(OFF_MSG);
     u.lastLogin = Date.now(); writeRow_(sh, U_COLS, u._row, u);
     return { me: userOut_(u), time: Date.now(), tok: req.wantTok ? newTok_(name) : undefined };
   }
@@ -706,7 +756,7 @@ function addNote_(n) {
   if (n.type !== 'welcome') { try { pushTo_(n.to, n); } catch (e) { console.log('push 실패: ' + e); } }   // 휴대폰 알림 (설정이 없으면 아무것도 안 함)
 }
 function users_(me) {
-  const U = rows_('사용자').list.filter(u => u.state !== 'wait'), l = U.map(u => String(u.name).trim()).filter(Boolean);
+  const U = rows_('사용자').list.filter(u => u.state !== 'wait' && u.state !== 'off'), l = U.map(u => String(u.name).trim()).filter(Boolean);
   if (me.admin || me.asUser) U.filter(u => userOut_(u).admin).forEach(u => l.push(String(u.name).trim() + TEST_TAG));   // 관리자는 자기 테스트 계정에도 보낼 수 있게
   return l;
 }
@@ -834,7 +884,7 @@ function replyFeedback_(id, text, me) {
 /* 관리자: 가입한 모든 사람에게 '연습 도면 따라하기' 알림 */
 function tourAll_(me) {
   if (!me.admin) throw new Error('관리자만 보낼 수 있습니다');
-  const names = rows_('사용자').list.map(u => String(u.name).trim()).filter(Boolean);
+  const names = users_({});   // 승인 대기·사용 중지 계정은 빼고
   names.forEach(name => addNote_({ to: name, type: 'welcome', from: me.name, text: name + '님, 연습 도면으로 따라하기를 해 볼까요?' }));
   return names.length;
 }
