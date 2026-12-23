@@ -13,7 +13,8 @@
  *
  * 사람별 비밀번호: 앱에서 이름과 비밀번호를 처음 넣으면 시트 '사용자'에 등록된다(비밀번호는 암호화해서 저장).
  *   - 맨 처음 등록한 사람이 관리자가 된다. 관리자를 바꾸려면 '사용자' 시트의 admin 칸에 true / false 를 적는다.
- *   - 비밀번호를 잊으면 관리자가 '사용자' 시트에서 그 사람의 줄을 지운다 → 다시 넣는 비밀번호로 새로 등록된다.
+ *   - 두 번째 사람부터는 관리자가 앱 › 설정 › 사용자 관리에서 승인해야 로그인된다 (4.85).
+ *   - 비밀번호를 잊으면 관리자가 앱 › 설정 › 사용자 관리에서 초기화한다.
  *   - 도면 쪽마다 이름(예: 지하 4층)을 붙이면 사진대지의 위치에 함께 나온다.
  *   - 다른 사람의 핀은 관리자만 고치거나 지울 수 있다. 다른 사람은 조치완료(되돌리기 포함)만 할 수 있고,
  *     완료를 누른 사람 이름과 시각이 저장된다.
@@ -26,13 +27,13 @@
  *     잠긴 도면은 비밀번호를 넣어야 파일과 핀을 받는다. 도면을 올린 사람과 관리자는 비밀번호 없이 연다.
  *     비밀번호를 잊으면 관리자가 앱에서 새로 걸거나 해제한다.
  */
-const PIN = '0000';   // ← 앱에서 입력할 비밀번호. 꼭 바꿔 주세요. 함께 쓸 사람에게만 알려 주세요.
+const PIN = '';   // ← 처음 설치할 때 팀 PIN(6자 이상)을 적는다. 이 저장소는 공개라서 실제 PIN을 여기에 올리지 않는다. 쓰는 중에는 앱 › 설정 › 관리자 › 'PIN 바꾸기'
 
 const SS_NAME = '도면 하자 핀';
 const ROOT_NAME = '도면 하자 핀';
 const D_COLS = ['id', 'name', 'pages', 'fileId', 'created', 'updated', 'deleted', 'by', 'ver', 'pageNames', 'kind', 'lockSalt', 'lockHash', 'members', 'vendors', 'owner'];   // owner: 개인 도면이면 올린 사람 이름 (그 사람만 보고 받음, 4.41)
 const N_COLS = ['id', 'to', 'type', 'from', 'drawingId', 'pinId', 'text', 'created', 'read', 'state'];
-const U_COLS = ['name', 'salt', 'hash', 'admin', 'created', 'lastLogin'];
+const U_COLS = ['name', 'salt', 'hash', 'admin', 'created', 'lastLogin', 'state'];   // state: 'wait' = 가입 승인 대기 (4.85)
 const C_COLS = ['id', 'drawingId', 'pinId', 'by', 'text', 'created', 'deleted', 'edited'];
 const F_COLS = ['id', 'from', 'kind', 'text', 'created', 'state', 'reply', 'repliedAt', 'repliedBy'];   // 문의·개선사항
 const P_COLS = ['id', 'drawingId', 'no', 'page', 'status', 'trade', 'text', 'by', 'editor', 'created', 'updated', 'doneAt', 'deleted', 'data(JSON)'];
@@ -42,9 +43,11 @@ function doGet() { return out_({ ok: true, app: 'drawing-pins', time: Date.now()
 function doPost(e) {
   try {
     const req = JSON.parse(e.postData.contents || '{}');
-    if (String(req.pin) !== String(PIN)) return out_({ ok: false, error: 'PIN이 맞지 않습니다' });
+    // 4.85 로그인 토큰이 있으면 PIN 없이, 없으면 PIN(또는 자동 연결 링크의 초대 번호)을 확인한다
+    if (req.tok) { req.tokName = tokUser_(req.tok); if (!req.tokName) return out_({ ok: false, error: '로그인이 필요합니다' }); }
+    else { req.tokName = ''; const bad = pinCheck_(req); if (bad) return out_({ ok: false, error: bad }); }
     if (req.action === 'drawingFile') { const me = auth_(req); gate_(req.id, me, req); return out_({ ok: true, data: drawingFile_(req.id) }); }   // 읽기만 하는 큰 요청은 잠금 없이
-    if (req.action === 'photo') { auth_(req); const r = photoSized_(req.id, req.size); return out_({ ok: true, data: r.data, sz: r.sz }); }
+    if (req.action === 'photo') { READ_MEMO = {}; const me = auth_(req); gate_(photoDrawing_(req.id), me, req); const r = photoSized_(req.id, req.size); return out_({ ok: true, data: r.data, sz: r.sz }); }
     if (req.action === 'translate') { auth_(req); return out_({ ok: true, out: translate_(req.texts, req.to) }); }   // 4.76 사람이 쓴 내용(핀·댓글) 번역, 잠금 없이
     if (req.action === 'savePhotos') { const me = auth_(req); gate_(req.drawingId, me, req); return out_({ ok: true, ids: savePhotos_(req, me) }); }   // 사진 저장은 잠금 밖에서 (여러 핀을 동시에 올릴 수 있게, 3.79)
     // 4.72 읽기만 하는 요청은 잠금 없이 바로 처리한다 (8초마다 오는 핀 받기 등이 저장·호출 요청 뒤에 줄 서서 느려지던 것)
@@ -56,17 +59,21 @@ function doPost(e) {
       const me = auth_(req);
       switch (req.action) {
         case 'ping': ss_(); return out_({ ok: true, time: Date.now(), me: me });
+        case 'logout': dropToks_(me.realName || me.name, req.tok); return out_({ ok: true });
+        case 'mkInvite': return out_({ ok: true, inv: mkInvite_() });
+        case 'setPin': setPin_(req.newPin, me); return out_({ ok: true });
+        case 'approveUser': return out_({ ok: true, users: approveUser_(req.name, !!req.ok, me) });
         case 'drawings': return out_({ ok: true, drawings: drawings_(me), notes: notes_(me), settings: settings_(), me: me });
         case 'settings': return out_({ ok: true, settings: settings_() });
         case 'saveSettings': return out_({ ok: true, settings: saveSettings_(req.settings || {}, me) });
         case 'userList': return out_({ ok: true, users: userList_(me) });
         case 'setAdmin': return out_({ ok: true, users: setAdmin_(req.name, !!req.admin, me) });
-        case 'resetPw': return out_({ ok: true, temp: resetPw_(req.name, me) });
+        case 'resetPw': { const temp = resetPw_(req.name, me); return out_({ ok: true, temp: temp, tok: String(req.name || '').trim() === (me.realName || me.name) ? newTok_(me.realName || me.name) : undefined }); }
         case 'uploadDrawing': return out_({ ok: true, drawing: uploadDrawing_(req.drawing, req.data, me.name) });
         case 'users': return out_({ ok: true, users: users_(me) });
         case 'invite': return out_({ ok: true, sent: invite_(req.id, req.to || [], me), drawing: drawingOut_(rows_('도면').list.find(x => x.id === req.id) || {}) });
         case 'notes': return out_({ ok: true, notes: notes_(me) });
-        case 'changePw': changePw_(me, req.newPw); return out_({ ok: true });
+        case 'changePw': if (!req.pw) throw new Error('지금 비밀번호를 넣어 주세요'); changePw_(me, req.newPw); return out_({ ok: true, tok: req.wantTok ? newTok_(me.name) : undefined });
         case 'readNotes': readNotes_(me); return out_({ ok: true });
         case 'pushToken': return out_({ ok: true, n: pushToken_(req.token, !!req.on, req.ua, me) });
         case 'pushTest': return out_({ ok: true, sent: pushTo_(me.name, { type: 'test', from: '핀톡', text: '휴대폰 알림이 잘 옵니다.' }) });
@@ -176,7 +183,7 @@ function rows_(name) {   // [{row, obj}]
 function rows0_(name) {
   const sh = ss_().getSheetByName(name), n = sh.getLastRow();
   if (n < 2) return { sh, list: [] };
-  const cols = name === '도면' ? D_COLS : name === '사용자' ? U_COLS : name === '알림' ? N_COLS : name === '댓글' ? C_COLS : P_COLS;
+  const cols = name === '도면' ? D_COLS : name === '사용자' ? U_COLS : name === '알림' ? N_COLS : name === '댓글' ? C_COLS : name === '문의' ? F_COLS : P_COLS;
   const v = sh.getRange(2, 1, n - 1, cols.length).getValues();
   return { sh, list: v.map((r, i) => { const o = {}; cols.forEach((c, j) => o[c] = r[j]); o._row = i + 2; return o; }) };
 }
@@ -194,14 +201,124 @@ function hash_(salt, pw) {
 function userOut_(u) { return { name: u.name, admin: u.admin === 'true' || u.admin === true || String(u.admin).toUpperCase() === 'TRUE' }; }
 const TEST_TAG = '(테스트)';
 function auth_(req) {
-  const name = String(req.user || '').trim(), pw = String(req.pw || '');
-  if (!name || !pw) throw new Error('로그인이 필요합니다');
+  const name = req.tokName || String(req.user || '').trim(), pw = String(req.pw || '');
+  if (!name || (!pw && !req.tokName)) throw new Error('로그인이 필요합니다');
   const u = rows_('사용자').list.find(x => String(x.name).trim() === name);
   if (!u) throw new Error('등록되지 않은 이름입니다');
-  if (hash_(u.salt, pw) !== u.hash) throw new Error('비밀번호가 맞지 않습니다');
+  if (pw) checkPw_('u:' + name, u.salt, pw, u.hash, '비밀번호가 맞지 않습니다');   // 토큰으로 들어와도 비밀번호를 함께 보내면 확인한다 (비밀번호 바꾸기)
+  if (u.state === 'wait') throw new Error(WAIT_MSG);
   const me = userOut_(u);
+  if (me.admin && pinNow_().length < 6) me.pinWeak = true;   // 관리자에게만: PIN을 바꾸라고 알려 준다
   if (me.admin && req.asUser) { me.admin = false; me.asUser = true; me.realName = me.name; me.name = me.name + TEST_TAG; }   // 관리자가 '일반 사용자 모드'로 시험할 때: 임시 테스트 계정(이름(테스트))으로
   return me;
+}
+/* ---------- 4.85 보안: PIN, 틀린 횟수 제한, 로그인 토큰, 초대 번호, 가입 승인 ---------- */
+const WAIT_MSG = '가입 승인을 기다리고 있어요. 관리자가 승인하면 로그인할 수 있어요';
+const props_ = () => PropertiesService.getScriptProperties();
+function propJson_(k) { try { return JSON.parse(props_().getProperty(k) || '{}') || {}; } catch (e) { return {}; } }
+/* 앱에서 바꾼 PIN(스크립트 속성)이 있으면 그것을, 없으면 스크립트에 적힌 PIN을 쓴다 */
+function pinNow_() { return String(props_().getProperty('PINS_PIN') || PIN || ''); }
+function fails_(key) { return +(CacheService.getScriptCache().get('bad_' + hash_('k', key)) || 0); }
+function addFail_(key) { CacheService.getScriptCache().put('bad_' + hash_('k', key), String(fails_(key) + 1), 600); }
+function pinCheck_(req) {
+  if (req.inv && inviteOk_(req.inv)) return '';
+  if (fails_('pin') >= 60) return 'PIN을 여러 번 틀려 잠시 막혔습니다. 10분 뒤에 다시 해 주세요';
+  const now = pinNow_(), got = String(req.pin || '');
+  if (now && got === now) return '';
+  if (got && propJson_('PINS_PIN_OLD').h !== hash_('pin', got)) addFail_('pin');   // 예전 PIN을 가진 휴대폰이 계속 물어보는 것은 세지 않는다
+  return req.inv && !got ? '자동 연결 링크의 기간이 지났습니다. 새 링크를 받거나 PIN을 넣어 주세요' : 'PIN이 맞지 않습니다';
+}
+function setPin_(pin, me) {
+  if (!me.admin) throw new Error('관리자만 바꿀 수 있습니다');
+  pin = String(pin || '').trim();
+  if (pin.length < 6) throw new Error('PIN은 6자 이상으로 해 주세요');
+  props_().setProperty('PINS_PIN_OLD', JSON.stringify({ h: hash_('pin', pinNow_()) }));
+  props_().setProperty('PINS_PIN', pin);
+  props_().deleteProperty('PINS_INV');   // 예전에 보낸 자동 연결 링크도 함께 끊는다
+}
+/* 같은 이름·도면에서 10분 안에 10번 틀리면 10분 동안 막는다 */
+function checkPw_(key, salt, pw, hash, msg) {
+  if (fails_(key) >= 10) throw new Error('여러 번 틀려 잠시 막혔습니다. 10분 뒤에 다시 해 주세요');
+  if (hash_(salt, pw) !== hash) { addFail_(key); throw new Error(msg); }
+}
+/* 로그인 토큰: 앱은 비밀번호 대신 이것을 저장한다. 시트에는 되돌릴 수 없는 형태로만 적고, 180일이 지나면 다시 로그인한다 */
+const T_COLS = ['hash', 'name', 'created'], TOK_MS = 180 * 864e5;
+function tokSheet_() {
+  const ss = ss_(); let sh = ss.getSheetByName('로그인');
+  if (!sh) { sh = ss.insertSheet('로그인'); sh.getRange(1, 1, 1, T_COLS.length).setValues([T_COLS]); sh.setFrozenRows(1); }
+  const n = sh.getLastRow(), v = n < 2 ? [] : sh.getRange(2, 1, n - 1, T_COLS.length).getValues();
+  return { sh, list: v.map((r, i) => ({ hash: String(r[0]), name: String(r[1]), created: +r[2] || 0, _row: i + 2 })) };
+}
+const rand_ = () => (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+function tokUser_(tok) {
+  const h = hash_('tok', String(tok)), c = CacheService.getScriptCache(), hit = c.get('tk_' + h);
+  if (hit) return hit;
+  const o = tokSheet_().list.find(x => x.hash === h);
+  if (!o || Date.now() - o.created > TOK_MS) return '';
+  c.put('tk_' + h, o.name, 3600); return o.name;
+}
+function newTok_(name) {
+  const tok = rand_(), { sh, list } = tokSheet_();
+  writeRow_(sh, T_COLS, 0, { hash: hash_('tok', tok), name: name, created: Date.now() });
+  const mine = list.filter(x => x.name === name).sort((a, b) => b.created - a.created).slice(19);   // 한 사람이 20대까지
+  dropRows_(sh, list.filter(x => Date.now() - x.created > TOK_MS || mine.indexOf(x) >= 0));
+  return tok;
+}
+function dropRows_(sh, rows) {
+  const c = CacheService.getScriptCache();
+  rows.map(x => x).sort((a, b) => b._row - a._row).forEach(x => { sh.deleteRow(x._row); c.remove('tk_' + x.hash); });
+}
+/* tok을 주면 그 기기만, 안 주면 그 사람의 모든 기기를 로그아웃한다 */
+function dropToks_(name, tok) {
+  const { sh, list } = tokSheet_(), h = tok ? hash_('tok', String(tok)) : '';
+  const rows = list.filter(x => x.name === name && (!h || x.hash === h)); if (!rows.length) return;
+  if (sh.getMaxRows() <= rows.length + 1) sh.insertRowsAfter(sh.getMaxRows(), rows.length);
+  dropRows_(sh, rows);
+}
+/* 자동 연결 링크: PIN 대신 7일 동안만 쓰는 초대 번호를 담는다 */
+function mkInvite_() {
+  const inv = rand_(), o = propJson_('PINS_INV'), now = Date.now();
+  Object.keys(o).forEach(k => { if (o[k] < now) delete o[k]; });
+  const ks = Object.keys(o).sort((a, b) => o[a] - o[b]); while (ks.length >= 30) delete o[ks.shift()];
+  o[hash_('inv', inv)] = now + 7 * 864e5;
+  props_().setProperty('PINS_INV', JSON.stringify(o)); return inv;
+}
+function inviteOk_(inv) { return propJson_('PINS_INV')[hash_('inv', String(inv))] > Date.now(); }
+/* 가입 승인(관리자): ok 가 아니면 가입 신청을 지운다 */
+function approveUser_(name, ok, me) {
+  if (!me.admin) throw new Error('관리자만 할 수 있습니다');
+  name = String(name || '').trim();
+  const { sh, list } = rows_('사용자'), u = list.find(x => String(x.name).trim() === name && x.state === 'wait');
+  if (!u) throw new Error('가입 신청을 찾을 수 없습니다');
+  if (ok) {
+    u.state = ''; writeRow_(sh, U_COLS, u._row, u);
+    addNote_({ to: name, type: 'welcome', from: '도면 하자 핀', text: name + '님, 환영합니다! 연습 도면으로 따라하기를 해 볼까요?' });
+  } else sh.deleteRow(u._row);
+  return userList_(me);
+}
+/* 사진이 어느 도면의 핀에 달렸는지. 핀에 없는 파일은 보내지 않는다 */
+function hasPhoto_(o, id) { return String(o['data(JSON)'] || '').indexOf(JSON.stringify(id)) >= 0 && photosOf_(o).some(x => x.id === id); }
+function photosOf_(o) { const p = pinOut_(o); return (p.photos || []).concat(p.donePhotos || []); }
+function photoDrawing_(id) {
+  id = String(id || ''); const c = CacheService.getScriptCache(), hit = id && c.get('ph_' + id); if (hit) return hit;
+  const o = id && rows_('핀').list.find(x => x.deleted !== 'true' && hasPhoto_(x, id));
+  if (!o) throw new Error('사진을 찾을 수 없습니다');
+  c.put('ph_' + id, o.drawingId, 21600); return o.drawingId;
+}
+/* 앱이 만든 사진 폴더(사진/<도면 이름>/) 안의 파일인지 */
+function inPhotoFolder_(file) {
+  const root = folder_(['사진']).getId(), a = file.getParents();
+  while (a.hasNext()) { const b = a.next().getParents(); while (b.hasNext()) if (b.next().getId() === root) return true; }
+  return false;
+}
+function trashPhoto_(id) {
+  try { const f = DriveApp.getFileById(id); if (inPhotoFolder_(f)) f.setTrashed(true); CacheService.getScriptCache().remove('ph_' + id); } catch (e) {}
+}
+/* 핀에 새로 붙이려는 사진 번호: 방금 이 사람이 올린 것이거나, 사진 폴더에 있으면서 다른 핀에 쓰이지 않은 것만 */
+function newPhotoOk_(id, pinId, me) {
+  if (CacheService.getScriptCache().get('up_' + id) === (me.realName || me.name)) return true;
+  if (rows_('핀').list.some(o => o.id !== pinId && hasPhoto_(o, id))) return false;
+  try { return inPhotoFolder_(DriveApp.getFileById(id)); } catch (e) { return false; }
 }
 /* 비밀번호 바꾸기: 지금 비밀번호(req.pw)는 auth_ 에서 이미 확인했다 */
 /* ---------- 공용 설정 (관리자가 정함): 현장 이름, 현장 업체 목록 ---------- */
@@ -242,7 +359,7 @@ function saveSettings_(n, me) {
 /* ---------- 사용자 관리 (관리자) ---------- */
 function userList_(me) {
   if (!me.admin) throw new Error('관리자만 볼 수 있습니다');
-  return rows_('사용자').list.filter(u => String(u.name).trim()).map(u => ({ name: String(u.name).trim(), admin: userOut_(u).admin, created: +u.created || 0, lastLogin: +u.lastLogin || 0 }));
+  return rows_('사용자').list.filter(u => String(u.name).trim()).map(u => ({ name: String(u.name).trim(), admin: userOut_(u).admin, created: +u.created || 0, lastLogin: +u.lastLogin || 0, wait: u.state === 'wait' }));
 }
 function setAdmin_(name, admin, me) {
   if (!me.admin) throw new Error('관리자만 바꿀 수 있습니다');
@@ -256,18 +373,20 @@ function resetPw_(name, me) {
   if (!me.admin) throw new Error('관리자만 초기화할 수 있습니다');
   const { sh, list } = rows_('사용자');
   const u = list.find(x => String(x.name).trim() === String(name || '').trim()); if (!u) throw new Error('없는 사용자입니다');
-  const temp = String(Math.floor(100000 + Math.random() * 900000));   // 6자리 임시 비밀번호
+  const temp = String(parseInt(rand_().slice(0, 12), 16)).slice(-8).padStart(8, '0');   // 8자리 임시 비밀번호
   u.salt = Utilities.getUuid(); u.hash = hash_(u.salt, temp); writeRow_(sh, U_COLS, u._row, u);
+  dropToks_(String(u.name).trim());   // 로그인되어 있던 기기도 모두 로그아웃
   return temp;
 }
 function changePw_(me, pw) {
   if (me.asUser) throw new Error('테스트 계정에서는 비밀번호를 바꿀 수 없습니다. 관리자로 돌아가서 바꿔 주세요');
   pw = String(pw || '');
-  if (pw.length < 4) throw new Error('새 비밀번호는 4자 이상으로 해 주세요');
+  if (pw.length < 8) throw new Error('새 비밀번호는 8자 이상으로 해 주세요');
   const { sh, list } = rows_('사용자');
   const u = list.find(x => String(x.name).trim() === me.name); if (!u) throw new Error('등록되지 않은 이름입니다');
   u.salt = Utilities.getUuid(); u.hash = hash_(u.salt, pw);
   writeRow_(sh, U_COLS, u._row, u);
+  dropToks_(me.name);   // 다른 기기는 새 비밀번호로 다시 로그인
 }
 function login_(req) {
   const name = String(req.user || '').trim(), pw = String(req.pw || '');
@@ -276,16 +395,24 @@ function login_(req) {
   const { sh, list } = rows_('사용자');
   const u = list.find(x => String(x.name).trim() === name);
   if (u) {
-    if (hash_(u.salt, pw) !== u.hash) throw new Error('비밀번호가 맞지 않습니다');
+    checkPw_('u:' + name, u.salt, pw, u.hash, '비밀번호가 맞지 않습니다');
+    if (u.state === 'wait') throw new Error(WAIT_MSG);
     u.lastLogin = Date.now(); writeRow_(sh, U_COLS, u._row, u);
-    return { me: userOut_(u), time: Date.now() };
+    return { me: userOut_(u), time: Date.now(), tok: req.wantTok ? newTok_(name) : undefined };
   }
   if (!req.register) return { newUser: true };   // 처음 보는 이름: 앱에서 한 번 더 확인받고 등록
+  if (pw.length < 8) throw new Error('비밀번호는 8자 이상으로 해 주세요');
+  if (name.length > 30 || name.indexOf(TEST_TAG) >= 0) throw new Error('쓸 수 없는 이름입니다');
+  if (list.filter(x => x.state === 'wait').length >= 30) throw new Error('가입 신청이 너무 많습니다. 관리자에게 알려 주세요');
   const salt = Utilities.getUuid(), now = Date.now();
-  const o = { name: name, salt: salt, hash: hash_(salt, pw), admin: list.length ? 'false' : 'true', created: now, lastLogin: now };   // 첫 사용자 = 관리자
+  const o = { name: name, salt: salt, hash: hash_(salt, pw), admin: list.length ? 'false' : 'true', created: now, lastLogin: now, state: list.length ? 'wait' : '' };   // 첫 사용자 = 관리자, 그다음부터는 관리자 승인이 필요
   writeRow_(sh, U_COLS, 0, o);
+  if (o.state === 'wait') {
+    list.filter(u => userOut_(u).admin).forEach(u => addNote_({ to: String(u.name).trim(), type: 'join', from: name, text: name }));
+    throw new Error('가입 신청을 보냈어요. 관리자가 승인하면 로그인할 수 있어요');
+  }
   addNote_({ to: name, type: 'welcome', from: '도면 하자 핀', text: name + '님, 환영합니다! 연습 도면으로 따라하기를 해 볼까요?' });   // 첫 사용자 환영 알림
-  return { me: userOut_(o), created: true, time: now };
+  return { me: userOut_(o), created: true, time: now, tok: req.wantTok ? newTok_(name) : undefined };
 }
 
 /* ---------- 도면 ---------- */
@@ -321,7 +448,7 @@ function gate_(id, me, req) {
   if (!canSee_(o, me)) throw new Error('도면이 없습니다');   // 개인 도면은 올린 사람만, 협업 도면은 초대받은 사람만 (4.68)
   if (!o.lockHash || me.admin || (o.by && o.by === me.name) || isMember_(o, me)) return;   // 협업 요청을 수락한 사람은 비밀번호 없이
   if (!req.lockPw) throw new Error('LOCKED: 도면 비밀번호를 넣어야 열립니다');
-  if (hash_(o.lockSalt, String(req.lockPw)) !== o.lockHash) throw new Error('LOCKED: 도면 비밀번호가 틀렸습니다');
+  checkPw_('d:' + id + ':' + me.name, o.lockSalt, String(req.lockPw), o.lockHash, 'LOCKED: 도면 비밀번호가 틀렸습니다');
 }
 function setLock_(id, pw, me) {
   const { sh, list } = rows_('도면');
@@ -483,7 +610,9 @@ function pinRow_(p) {
   return Object.assign({}, p, { deleted: p.deleted ? 'true' : 'false', doneAt: p.doneAt || '', 'data(JSON)': JSON.stringify(extra) });
 }
 // 사진 묶음(list) 정리: 새로 온 사진은 드라이브에 저장, 앱에서 지운 사진은 휴지통으로
-function syncPhotos_(list, before, photos, folderParts, prefix) {
+function syncPhotos_(list, before, photos, folderParts, prefix, pinId, me) {
+  const had = (before || []).map(x => x.id);
+  list = (list || []).map(x => x.id && had.indexOf(x.id) < 0 && !newPhotoOk_(x.id, pinId, me) ? Object.assign({}, x, { id: null }) : x);   // 다른 핀의 사진이나 앱 밖의 파일은 붙일 수 없다
   const out = (list || []).map((x, i) => {
     if (!x.id && photos[x.k]) {
       const blob = Utilities.newBlob(Utilities.base64Decode(photos[x.k]), 'image/jpeg', prefix + ' ' + (i + 1) + '.jpg');
@@ -493,13 +622,14 @@ function syncPhotos_(list, before, photos, folderParts, prefix) {
     return o;
   }).filter(x => x.id);
   const keep = out.map(x => x.id);
-  (before || []).forEach(x => { if (x.id && keep.indexOf(x.id) < 0) { try { DriveApp.getFileById(x.id).setTrashed(true); } catch (e) {} } });
+  (before || []).forEach(x => { if (x.id && keep.indexOf(x.id) < 0) trashPhoto_(x.id); });
   return out;
 }
 function savePin_(p, photos, me) {
   const { sh, list } = rows_('핀');
   const ex = list.find(o => o.id === p.id);
   if (ex && ex.deleted === 'true') return pinOut_(ex);   // 다른 사람이 지운 핀은 되살리지 않는다
+  if (ex && ex.drawingId !== p.drawingId) throw new Error('이 도면의 핀이 아닙니다');
   const now = Date.now(), old = ex ? pinOut_(ex) : null;
   // 상태: 조치완료로 바뀌면 누른 사람과 시각을 서버에서 적는다
   let becameDone = false;
@@ -528,7 +658,7 @@ function savePin_(p, photos, me) {
   if (old && old.by && old.by !== me.name && !me.admin) {
     const q = Object.assign({}, old);
     setDone(q, p.status);
-    const dp = syncPhotos_(p.donePhotos, old.donePhotos, photos, ['사진', dname], label_(old) + ' 핀 조치완료');
+    const dp = syncPhotos_(p.donePhotos, old.donePhotos, photos, ['사진', dname], label_(old) + ' 핀 조치완료', p.id, me);
     const dpChanged = JSON.stringify(dp.map(x => [x.id, !!x.rep])) !== JSON.stringify((old.donePhotos || []).map(x => [x.id, !!x.rep]));
     q.donePhotos = dp;
     const dtChanged = typeof p.doneText === 'string' && p.doneText !== (old.doneText || '');   // 조치 후 코멘트는 누구나 (조치완료처럼)
@@ -545,8 +675,8 @@ function savePin_(p, photos, me) {
   if (!(+p.created > 0)) p.created = old && old.created ? old.created : now;
   p.no = rankNo_(p, list);
   // 사진(조치 전)과 조치완료 사진
-  p.photos = syncPhotos_(p.photos, old ? old.photos : [], photos, ['사진', dname], label_(p) + ' 핀');
-  p.donePhotos = syncPhotos_(p.donePhotos, old ? old.donePhotos : [], photos, ['사진', dname], label_(p) + ' 핀 조치완료');
+  p.photos = syncPhotos_(p.photos, old ? old.photos : [], photos, ['사진', dname], label_(p) + ' 핀', p.id, me);
+  p.donePhotos = syncPhotos_(p.donePhotos, old ? old.donePhotos : [], photos, ['사진', dname], label_(p) + ' 핀 조치완료', p.id, me);
   p.updated = now;
   writeRow_(sh, P_COLS, ex ? ex._row : 0, pinRow_(p));
   tellOwner(p);
@@ -564,7 +694,7 @@ function deletePin_(id, me) {
   const o = list.find(x => x.id === id); if (!o) return null;
   const p = pinOut_(o);
   if (p.by && p.by !== me.name && !me.admin) return p;   // 다른 사람의 핀은 지우지 않는다(앱은 다음 동기화 때 다시 받는다)
-  (p.photos || []).concat(p.donePhotos || []).forEach(x => { try { DriveApp.getFileById(x.id).setTrashed(true); } catch (e) {} });
+  (p.photos || []).concat(p.donePhotos || []).forEach(x => { if (x.id) trashPhoto_(x.id); });
   p.deleted = true; p.editor = me.name; p.updated = Date.now(); p.photos = []; p.donePhotos = [];
   writeRow_(sh, P_COLS, o._row, pinRow_(p));
   return p;
@@ -576,7 +706,7 @@ function addNote_(n) {
   if (n.type !== 'welcome') { try { pushTo_(n.to, n); } catch (e) { console.log('push 실패: ' + e); } }   // 휴대폰 알림 (설정이 없으면 아무것도 안 함)
 }
 function users_(me) {
-  const U = rows_('사용자').list, l = U.map(u => String(u.name).trim()).filter(Boolean);
+  const U = rows_('사용자').list.filter(u => u.state !== 'wait'), l = U.map(u => String(u.name).trim()).filter(Boolean);
   if (me.admin || me.asUser) U.filter(u => userOut_(u).admin).forEach(u => l.push(String(u.name).trim() + TEST_TAG));   // 관리자는 자기 테스트 계정에도 보낼 수 있게
   return l;
 }
@@ -614,6 +744,7 @@ function addComment_(drawingId, pinId, text, me) {
   text = String(text || '').trim().slice(0, 1000);
   if (!drawingId || !pinId) throw new Error('핀을 찾을 수 없습니다');
   if (!text) throw new Error('댓글 내용을 적어 주세요');
+  if ((pinDrawing_(pinId) || drawingId) !== drawingId) throw new Error('핀을 찾을 수 없습니다');
   const { sh } = rows_('댓글');
   writeRow_(sh, C_COLS, 0, { id: Utilities.getUuid(), drawingId: drawingId, pinId: pinId, by: me.name, text: text, created: Date.now(), deleted: 'false' });
   // 핀을 만든 사람과 앞서 댓글을 단 사람에게 알림
@@ -738,6 +869,7 @@ function savePhotos_(req, me) {
   keys.forEach((k, i) => {
     const blob = Utilities.newBlob(Utilities.base64Decode(photos[k]), 'image/jpeg', prefix + ' ' + (i + 1) + '.jpg');
     ids[k] = folder.createFile(blob).getId();
+    CacheService.getScriptCache().put('up_' + ids[k], me.realName || me.name, 21600);
   });
   return ids;
 }
@@ -792,7 +924,7 @@ function pushAccess_() {
   const j = JSON.parse(r.getContentText() || '{}'); if (!j.access_token) throw new Error('푸시 인증 실패: ' + r.getContentText().slice(0, 200));
   c.put('PUSH_AT', j.access_token, 3000); return j.access_token;
 }
-const PUSH_TITLE = { done: '조치 완료', doneinfo: '조치 후 내용', comment: '새 댓글', call: '핀 호출', invite: '협업 요청', suggest: '협업 제안', feedback: '문의·개선사항', reply: '문의 답장', test: '핀톡 알림' };
+const PUSH_TITLE = { done: '조치 완료', doneinfo: '조치 후 내용', comment: '새 댓글', call: '핀 호출', invite: '협업 요청', suggest: '협업 제안', join: '가입 신청', feedback: '문의·개선사항', reply: '문의 답장', test: '핀톡 알림' };
 function pushTo_(name, n) {
   const st = settings_(); if (!st.pushReady || !name) return 0;
   const { sh, list } = pushSheet_(), mine = list.filter(x => x.name === name); if (!mine.length) return 0;
